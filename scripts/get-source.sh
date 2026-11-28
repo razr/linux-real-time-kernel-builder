@@ -39,9 +39,29 @@ unpack_source() {
   [ -n "$KSRC" ] || { echo "no unpacked $SRC_PKG source in $WORK" >&2; exit 2; }
 }
 
+# reconstruct: the source package (format 1.0, orig.tar.gz + diff.gz) cannot carry
+# symlinks and file modes added after the orig; Ubuntu's debian.<flavour>/reconstruct
+# restores them (its debian/rules runs it, `make bindeb-pkg` does not). E.g. raspi:
+# arch/arm64/boot/dts/overlays -> ../../../arm/boot/dts/overlays, without which the
+# dtbs build fails. dpkg-source leaves an empty directory where such a link belongs, and
+# `ln -sf` onto a directory would put the link inside it, so empty ones are removed first.
+reconstruct() {
+  local debian rec link
+  cd "$KSRC" || exit 1
+  debian="$(. debian/debian.env && echo "$DEBIAN")"
+  rec="$debian/reconstruct"
+  [ -f "$rec" ] || { echo "== no $rec"; return 0; }
+  sed -n "s/^.*ln -sf '[^']*' '\([^']*\)'.*$/\1/p" "$rec" | while read -r link; do
+    [ -d "$link" ] && [ ! -L "$link" ] && rmdir "$link" 2>/dev/null || true
+  done
+  bash "$rec"
+  echo "== ran $rec"
+}
+
 resolve_uname_r
 resolve_version
 unpack_source
+reconstruct
 cat > "$STATE" <<EOF
 UNAME_R=$UNAME_R
 SRC_VERSION=$SRC_VERSION

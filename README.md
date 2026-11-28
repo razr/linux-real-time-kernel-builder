@@ -31,7 +31,7 @@ machine). Every script reads the same settings from
 | Step | Script | What it does, and why |
 | :--- | :--- | :--- |
 | 1 | `scripts/install-deps.sh` | Installs the kernel build dependencies (`apt-get build-dep linux` plus the tools `bindeb-pkg` needs). On a native build that is all. Only for a cross build (an amd64 host building `raspi`) it also adds the arm64 apt sources from `ports.ubuntu.com`, the cross compiler, and `libssl-dev:arm64`: the `linux-headers` package of `bindeb-pkg` builds host tools for the target arch and needs the target's `libssl-dev`. |
-| 2 | `scripts/get-source.sh` | Finds the release (`UNAME_R`, newest by default) and downloads its source with `apt-get source <pkg>=<version>`. The version is taken from the release's `linux-buildinfo` package, so the source and the base config always belong to the same Ubuntu upload. |
+| 2 | `scripts/get-source.sh` | Finds the release (`UNAME_R`, newest by default) and downloads its source with `apt-get source <pkg>=<version>`. The version is taken from the release's `linux-buildinfo` package, so the source and the base config always belong to the same Ubuntu upload. Then it runs Ubuntu's `debian.<flavour>/reconstruct`: the source package (`orig.tar.gz` + `diff.gz`) cannot carry symlinks, and Ubuntu's own build restores them with that script (`make bindeb-pkg` does not). Without it the `raspi` link `arch/arm64/boot/dts/overlays -> ../../../arm/boot/dts/overlays` is an empty directory and the device-tree build fails. |
 | 3 | `scripts/rt-patch.sh` | Optional: applies an RT patch from kernel.org (`RT_PATCH`). Off by default, see [RT patch](#rt-patch). |
 | 4 | `scripts/lttng.sh` | Optional: builds LTTng into the kernel (`LTTNG_VERSION`). Off by default. |
 | 5 | `scripts/configure.sh` | Takes the Ubuntu config of the release (`/usr/lib/linux/<uname_r>/config` from `linux-buildinfo`), merges `.config-fragment` (all targets) and `.config-fragment.<target>` (that target only, if present) with `merge_config.sh`, then checks every fragment line against the final `.config`. `merge_config.sh` only warns when a value does not take effect; the check fails the build instead, so the fragment cannot silently drift from what is built. |
@@ -49,7 +49,7 @@ the CI workflows.
 | `UBUNTU_VERSION` | `resolute` | Ubuntu codename. The base image and the apt suites use it, so the kernel is built with the toolchain of the Ubuntu it runs on. |
 | `KERNEL_VERSION` | `7.0.0` | Ubuntu kernel ABI base version, used to find the newest release of that series. |
 | `UNAME_R` | newest | A specific release, e.g. `7.0.0-1024-raspi-realtime` or `7.0.0-44-realtime`. It must match the target's flavour; with `target: all` leave it empty. |
-| `RT_PATCH` | empty | An RT patch from kernel.org to apply, e.g. `7.0.1-rt2`. Empty applies none. |
+| `RT_PATCH` | empty | An RT patch from kernel.org to apply, in the form `<version>-rt<N>`, e.g. `7.0.1-rt2` for `patch-7.0.1-rt2.patch.xz`. Empty applies none. How to find it: [RT patch](#rt-patch). |
 | `LTTNG_VERSION` | `false` | `false` builds no LTTng. A version, e.g. `2.15`, builds `lttng-modules` from the Ubuntu archive into the kernel (there is no LTTng PPA for resolute); the build fails if the archive has another version. |
 | `LOCALVERSION` | `-raspi` / `-realtime` | Suffix of the kernel release name (`uname -r`), so the packages do not collide with Ubuntu's own. |
 
@@ -62,7 +62,24 @@ The ```PREEMPT_RT``` core and arm64 support are in mainline (`ARCH_SUPPORTS_RT` 
 support. The Ubuntu `linux-raspi` 7.0 source already carries the 8250 nbcon console and
 `/sys/kernel/realtime`, and ARM32/powerpc do not apply, so `raspi` needs no RT patch. For `x86`
 the i915 patches matter on machines with Intel graphics; set `RT_PATCH` to apply them. Hunks
-the Ubuntu source already has are skipped; any other failure fails the build.
+the Ubuntu source already has are skipped; a hunk that does not apply (`Hunk #n FAILED`)
+fails the build.
+
+There is no automatic selection: you choose the patch. To find it:
+
+1. **The kernel version.** The RT patch must be for the same `major.minor` as the kernel. The
+   release name tells it (`7.0.0-1024-raspi-realtime` is 7.0); the exact upstream version is
+   `make kernelversion` in the source directory (e.g. `7.0.14`).
+2. **The directory.** <https://cdn.kernel.org/pub/linux/kernel/projects/rt/>`<major.minor>/`
+   holds the current patch, and `older/` below it the superseded ones. `rt-patch.sh` looks in both.
+3. **The patch.** Take the newest `patch-<version>-rt<N>.patch.xz` of that `major.minor`. The
+   RT queue is released only for some sublevels, so its version is usually lower than the
+   Ubuntu kernel's (7.0: only `7.0.1-rt2`, the Ubuntu kernel is 7.0.14); hunks that do
+   not apply are listed and fail the build. To see what a patch contains, read `patches/series` in the
+   matching `patches-<version>-rt<N>.tar.xz` of the same directory.
+4. **The form.** `RT_PATCH` is the file name without `patch-` and `.patch.xz`:
+   `patch-7.0.1-rt2.patch.xz` becomes `RT_PATCH=7.0.1-rt2`. Not `.patch.gz`, not a URL, not
+   the `patches-` tarball.
 
 ## Kernel configuration
 

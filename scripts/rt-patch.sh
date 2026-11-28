@@ -25,7 +25,13 @@ curl -fsSL "$BASE/patch-$RT_PATCH.patch.xz" -o "$PATCH.xz" \
 xz -df "$PATCH.xz"
 
 cd "$KSRC" || exit 1
-if ! OUT="$(patch -p1 --forward < "$PATCH")"; then
-  echo "$OUT" | grep -q "Skipping patch" || { echo "$OUT"; exit 1; }
+# patch exits non-zero both for hunks Ubuntu already has ("Reversed (or previously applied)
+# patch detected! Skipping patch.") and for hunks that do not apply ("Hunk #n FAILED").
+# Only the second is an error.
+OUT="$(patch -p1 --forward < "$PATCH")" || true
+echo "$OUT"
+if echo "$OUT" | grep -q 'FAILED'; then
+  echo "== $RT_PATCH: hunks above do not apply to this source" >&2
+  exit 1
 fi
 echo "== applied $RT_PATCH"
