@@ -39,7 +39,11 @@ HOST_ARCH="$(dpkg --print-architecture)"
 if [ "$HOST_ARCH" = "$ARCH" ]; then
   CROSS_COMPILE=""
 else
-  CROSS_COMPILE="$(dpkg-architecture -a"$ARCH" -qDEB_HOST_GNU_TYPE 2>/dev/null)-"
+  # GNU triple of the target (not dpkg-architecture: dpkg-dev is not installed before step 1)
+  case "$ARCH" in
+    arm64) CROSS_COMPILE=aarch64-linux-gnu- ;;
+    amd64) CROSS_COMPILE=x86_64-linux-gnu- ;;
+  esac
 fi
 
 SUDO=""
