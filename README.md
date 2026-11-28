@@ -1,130 +1,262 @@
-# Build ```RT_PREEMPT``` kernel for Raspberry Pi
+# Build a ```PREEMPT_RT``` kernel for Raspberry Pi and x86
 
 [![RPI RT Kernel build](https://github.com/ros-realtime/linux-real-time-kernel-builder/actions/workflows/rpi4-kernel-build.yml/badge.svg)](https://github.com/ros-realtime/linux-real-time-kernel-builder/actions/workflows/rpi4-kernel-build.yml)
 
 ## Introduction
 
-This README describes necessary steps to build and install ```RT_PREEMPT``` Linux kernel for the Raspberry Pi board. RT Kernel is a part of the ROS2 real-time system setup. Raspberry Pi is a reference board used by the ROS 2 real-time community for the development. RT Kernel is configured as described in [Kernel configuration section](#kernel-configuration). Kernel is built automatically by the Github action, and the artifacts are located under the [```build stable```](https://github.com/ros-realtime/linux-real-time-kernel-builder/actions/workflows/build-stable.yaml). Please follow [installation instructions](#deploy-new-kernel-on-raspberry-pi) to deploy a new kernel to the RPI board.
+This repository builds a real-time (```PREEMPT_RT```) Linux kernel as Debian packages for the
+ROS 2 real-time setup, for two targets:
 
-## Raspberry Pi RT Linux kernel
+| Target | Board | Ubuntu source package | Ubuntu flavour |
+| :--- | :--- | :--- | :--- |
+| `raspi` | Raspberry Pi 4 (arm64), the ROS 2 real-time reference board | `linux-raspi` | `raspi-realtime` |
+| `x86` | x86_64 PCs and boards (amd64) | `linux-realtime` | `realtime` |
 
-Ubuntu ```raspi``` kernel is modified to produce an RT Linux kernel. Ubuntu is a ROS 2 Tier 1 platform and Ubuntu kernel was selected to align to it. It is possible to build the raspi kernel for Ubuntu LTS release 24.04.
+This branch (```lyrical-resolute```) targets Ubuntu 26.04 LTS (```resolute```), the Ubuntu release
+of ROS 2 lyrical, kernel 7.0. Ubuntu is a ROS 2 Tier 1 platform, so the Ubuntu kernel is used.
 
-## Download ready-to-use RT Kernel ```deb``` packages
+```PREEMPT_RT``` is in the mainline kernel since 6.12, and Ubuntu 26.04 ships realtime flavours
+of both kernels with ```CONFIG_PREEMPT_RT=y```. This builder takes that Ubuntu source and the
+exact Ubuntu config of the release, and applies the ROS 2 real-time settings of
+[`.config-fragment`](.config-fragment) on top (see [Kernel configuration](#kernel-configuration)).
+If you do not need those settings, the prebuilt Ubuntu packages work as they are:
+`sudo apt install linux-image-raspi-realtime` (Raspberry Pi) or `linux-image-realtime` (x86).
 
-RT Kernel is configured using configuration parameters from the [](.config-fragment) file. In the case you need to build your own kernel read the description below.
+## How the kernel is built
 
-### Using GUI
+The build is seven steps, one script each, run in this order everywhere (CI, an Ubuntu 26.04 container, an Ubuntu 26.04
+machine). Every script reads the same settings from
+[`scripts/target.sh`](scripts/target.sh).
 
-Go to the ```Action``` tab, find the ```Build stable```, go inside the latest workflow run, download, and unzip artifacts called ```RPI4 RT Kernel deb packages```. This archive contains three debian packages. Follow [instructions](#deploy-new-kernel-on-raspberry-pi) to deploy them on the RPI.
+| Step | Script | What it does, and why |
+| :--- | :--- | :--- |
+| 1 | `scripts/install-deps.sh` | Installs the kernel build dependencies (`apt-get build-dep linux` plus the tools `bindeb-pkg` needs). On a native build that is all. Only for a cross build (an amd64 host building `raspi`) it also adds the arm64 apt sources from `ports.ubuntu.com`, the cross compiler, and `libssl-dev:arm64`: the `linux-headers` package of `bindeb-pkg` builds host tools for the target arch and needs the target's `libssl-dev`. |
+| 2 | `scripts/get-source.sh` | Finds the release (`UNAME_R`, newest by default) and downloads its source with `apt-get source <pkg>=<version>`. The version is taken from the release's `linux-buildinfo` package, so the source and the base config always belong to the same Ubuntu upload. |
+| 3 | `scripts/rt-patch.sh` | Optional: applies an RT patch from kernel.org (`RT_PATCH`). Off by default, see [RT patch](#rt-patch). |
+| 4 | `scripts/lttng.sh` | Optional: builds LTTng into the kernel (`LTTNG_VERSION`). Off by default. |
+| 5 | `scripts/configure.sh` | Takes the Ubuntu config of the release (`/usr/lib/linux/<uname_r>/config` from `linux-buildinfo`), merges `.config-fragment` (all targets) and `.config-fragment.<target>` (that target only, if present) with `merge_config.sh`, then checks every fragment line against the final `.config`. `merge_config.sh` only warns when a value does not take effect; the check fails the build instead, so the fragment cannot silently drift from what is built. |
+| 6 | `scripts/build.sh` | `make bindeb-pkg`: builds the `linux-image`, `linux-headers` and `linux-libc-dev` packages into the work directory. The `linux-image-<release>-dbg` package (~1.6 GB, the kernel's debug info) is skipped with the build profile `pkg.linux-upstream.nokerneldbg`; the debug info itself stays enabled, because eBPF needs the BTF generated from it. |
+| 7 | `scripts/boot-test.sh` | Boots the built kernel on QEMU with a small busybox initrd and checks it is a ```PREEMPT_RT``` kernel, see [Boot test](#boot-test). |
 
-### Using command line
+### Build inputs
 
-Go to the [```Developer settings```](https://github.com/settings/tokens) and generate a token to access the repo via Github API. Use this token in conjunction with your Github name to retrieve build artifacts.
+The same names are environment variables for the scripts and (lower case) inputs of
+the CI workflows.
+
+| Input | Default | Meaning, and why |
+| :--- | :--- | :--- |
+| `TARGET` | `raspi` | `raspi` or `x86`; picks the source package, flavour and architecture (`scripts/target.sh`). CI: `target`, also `all`. |
+| `UBUNTU_VERSION` | `resolute` | Ubuntu codename. The base image and the apt suites use it, so the kernel is built with the toolchain of the Ubuntu it runs on. |
+| `KERNEL_VERSION` | `7.0.0` | Ubuntu kernel ABI base version, used to find the newest release of that series. |
+| `UNAME_R` | newest | A specific release, e.g. `7.0.0-1024-raspi-realtime` or `7.0.0-44-realtime`. It must match the target's flavour; with `target: all` leave it empty. |
+| `RT_PATCH` | empty | An RT patch from kernel.org to apply, e.g. `7.0.1-rt2`. Empty applies none. |
+| `LTTNG_VERSION` | `false` | `false` builds no LTTng. A version, e.g. `2.15`, builds `lttng-modules` from the Ubuntu archive into the kernel (there is no LTTng PPA for resolute); the build fails if the archive has another version. |
+| `LOCALVERSION` | `-raspi` / `-realtime` | Suffix of the kernel release name (`uname -r`), so the packages do not collide with Ubuntu's own. |
+
+### RT patch
+
+The ```PREEMPT_RT``` core and arm64 support are in mainline (`ARCH_SUPPORTS_RT` in
+`arch/arm64/Kconfig`), but kernel.org still publishes a small RT queue per release. For 7.0
+(`patch-7.0.1-rt2`, 19 patches) it contains: the 8250 serial nbcon console,
+`/sys/kernel/realtime`, the `-rtN` localversion, i915 graphics (x86), and ARM32 and powerpc
+support. The Ubuntu `linux-raspi` 7.0 source already carries the 8250 nbcon console and
+`/sys/kernel/realtime`, and ARM32/powerpc do not apply, so `raspi` needs no RT patch. For `x86`
+the i915 patches matter on machines with Intel graphics; set `RT_PATCH` to apply them. Hunks
+the Ubuntu source already has are skipped; any other failure fails the build.
+
+## Kernel configuration
+
+[`.config-fragment`](.config-fragment) holds the ROS 2 real-time settings for all targets, and
+`.config-fragment.<target>` (for now only [`.config-fragment.raspi`](.config-fragment.raspi)) the ones
+that only work on one target; both are merged on top of the Ubuntu config of the release. Below, every line: the value Ubuntu already uses for
+`raspi-realtime` (`7.0.0-1024-raspi-realtime`), and why we set it. Lines that equal the
+Ubuntu value change nothing today; they stay so the intent holds if Ubuntu changes its config,
+and the check in step 5 enforces them.
+
+### Real-time behaviour
+
+| Option | Ubuntu | Ours | Why |
+| :--- | :--- | :--- | :--- |
+| `CONFIG_PREEMPT_RT=y` | y | y | The fully preemptible kernel: interrupt handlers run in threads, spinlocks become sleeping rt-mutexes with priority inheritance. This is what makes the kernel real-time. |
+| `CONFIG_HIGH_RES_TIMERS=y` | y | y | High-resolution timers, so `clock_nanosleep` and periodic loops wake with microsecond precision instead of on the tick. |
+| `CONFIG_HZ_1000=y` | y | y | A 1 ms tick, the finest jiffy granularity for tick-based timeouts and scheduler accounting. |
+| `CONFIG_NO_HZ_FULL=y` | y | y | Allows stopping the tick on CPUs that run a single task, so an isolated real-time core gets no periodic timer interrupt. Takes effect only with the `nohz_full=<cpus>` boot parameter. |
+| `CONFIG_SOFTLOCKUP_DETECTOR=n`, `CONFIG_HARDLOCKUP_DETECTOR=n` | n (x86: **y**) | n | The soft/hard lockup watchdog runs per-CPU timers and threads at the highest real-time priority (99), which interrupt real-time tasks, and a real-time task that legitimately holds a CPU can trigger false lockup reports (commit `d8328dd`, "Disable 99 priority tasks", which set `CONFIG_LOCKUP_DETECTOR=n`). In 7.0 `LOCKUP_DETECTOR` is a hidden symbol selected by these two (`lib/Kconfig.debug`), so they are what must be off; Ubuntu's x86 `realtime` config has both on. |
+| `CONFIG_DETECT_HUNG_TASK=n` | y | **n** | `khungtaskd` wakes periodically to scan for tasks blocked too long; it adds background activity and reports tasks starved by real-time load as "hung" (same commit `d8328dd`). |
+| `CONFIG_CPU_IDLE=n` (raspi only, `.config-fragment.raspi`) | y | **n** | No cpuidle: CPUs do not enter deep idle states, whose exit latency adds to the wake-up latency of a real-time task (commit `29319ff`). Costs power. Not possible on x86: `ACPI_PROCESSOR` selects `CPU_IDLE` (`drivers/acpi/Kconfig`), and x86 needs it for ACPI processor power and thermal management. On x86, limit idle states at boot instead, e.g. `intel_idle.max_cstate=0 processor.max_cstate=1` (or `idle=poll`), not yet tested with this kernel. |
+| `CONFIG_CPU_FREQ=y` | y | y | Keep frequency scaling, so the governor can be chosen at run time (commit `d8328dd` turned it back on after `29319ff` had disabled it). |
+| `CONFIG_CPU_FREQ_GOV_PERFORMANCE=y` | y | y | The `performance` governor: run at maximum frequency, no frequency transitions during real-time work. |
+| `CONFIG_CPU_FREQ_GOV_ONDEMAND=y` | y | y | Keep `ondemand` available for machines that do not run real-time work. |
+| `CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y` | n (`ondemand`) | **y** | Boot with `performance` instead of Ubuntu's `ondemand`, so latency does not depend on the current load (commit `483090d`). |
+| `CONFIG_VIRTUALIZATION=y` | y | y | KVM. It was off (commit `f6ee5e0`) because before 6.12 the RT patch did not allow KVM together with ```PREEMPT_RT```; Ubuntu 7.0 ships both, so it is on again. |
+
+### Tracing and introspection
+
+| Option | Ubuntu | Ours | Why |
+| :--- | :--- | :--- | :--- |
+| `CONFIG_TRACEPOINTS=y`, `CONFIG_EVENT_TRACING=y`, `CONFIG_HAVE_SYSCALL_TRACEPOINTS=y` | y | y | Static kernel trace events (scheduler, IRQ, syscalls), used by eBPF, ftrace, `perf` and LTTng to analyse latency. `HAVE_SYSCALL_TRACEPOINTS` is an architecture capability, listed to document the dependency. |
+| `CONFIG_PERF_EVENTS=y` | y | y | `perf` and the perf events eBPF programs attach to. |
+| `CONFIG_KALLSYMS=y` | y | y | Symbol names in stack traces, ftrace and `perf` output. |
+| `CONFIG_MODULES=y` | y | y | Loadable modules: most Ubuntu drivers are modules. |
+| `CONFIG_IKCONFIG=y`, `CONFIG_IKCONFIG_PROC=y` | n | **y** | The config is built into the kernel and readable as `/proc/config.gz`, so the settings can be checked on the target. |
+| `CONFIG_BPF_SYSCALL=y`, `CONFIG_BPF_JIT=y`, `CONFIG_BPF_EVENTS=y` | y | y | eBPF, the tracing method we use: load and JIT-compile BPF programs and attach them to trace events, kprobes, uprobes and perf events. |
+| `CONFIG_KPROBES=y`, `CONFIG_KPROBE_EVENTS=y` | y | y | Dynamic probes on kernel functions, for eBPF programs and `bpftrace` probes on any kernel function. The old fragment disabled kprobes (commit `7b47e89`, with the LTTng settings, no reason recorded); with 7.0 that did not take effect anyway. |
+| `CONFIG_UPROBE_EVENTS=y` | y | y | Dynamic probes on user-space functions, e.g. on the ROS 2 middleware library (`librmw_implementation.so`) to trace unmodified nodes. |
+| `CONFIG_DEBUG_INFO_BTF=y` | y | y | BTF type information of the kernel (`/sys/kernel/btf/vmlinux`), which eBPF CO-RE programs (libbpf, `bpftrace`, `aya`) need to run on this kernel without recompiling. It requires DWARF debug info at build time, which is why the old `CONFIG_DEBUG_INFO=n` is gone. |
+
+### Build
+
+| Option | Ubuntu | Ours | Why |
+| :--- | :--- | :--- | :--- |
+| `CONFIG_SYSTEM_TRUSTED_KEYS=""`, `CONFIG_SYSTEM_REVOCATION_KEYS=""` | `debian/canonical-certs.pem`, `debian/canonical-revoked-certs.pem` | **empty** | Ubuntu's config points at certificate files in its `debian/` packaging directory, which `make bindeb-pkg` deletes and regenerates (`rm -rf debian` in `scripts/package/mkdebian`), so the build would fail. Ours is not a Canonical-signed kernel anyway. |
+| `# CONFIG_AUFS_FS is not set` | (absent) | (absent) | aufs was an out-of-tree union filesystem in older Ubuntu kernels; it is not in the 7.0 source, so this line has no effect. |
+
+### Open points
+
+- The `x86` column (Ubuntu `realtime` flavour) is not filled in yet.
+
+## Boot test
+
+`scripts/boot-test.sh` boots the kernel from the built `linux-image` package on QEMU, with
+an initrd of a static busybox (`busybox-static`) and a small `/init`. The initrd is packed
+with the kernel's own `usr/gen_init_cpio`, which can create the `/dev/console` node without
+root: without it init starts with no stdin/stdout and prints nothing. `/init` prints
+`uname -a`, `/sys/kernel/realtime` and whether `/sys/kernel/btf/vmlinux` exists, and powers off. The test passes when the kernel
+version string contains `PREEMPT_RT`, `/sys/kernel/realtime` is `1`, and `/sys/kernel/btf/vmlinux`
+exists (eBPF CO-RE tools can run).
+
+| Target | QEMU | Options, and why |
+| :--- | :--- | :--- |
+| `raspi` | `qemu-system-aarch64` (Ubuntu's, `raspi4b` is upstream since QEMU 9.0) | `-M raspi4b` the Raspberry Pi 4 board model; `-dtb bcm2711-rpi-4-b.dtb` from the built package; `console=ttyAMA1` because with this kernel and dtb the PL011 UART is `ttyAMA1` (`ttyAMA0` gives no console). The board model has no KVM, so it runs emulated (TCG), which takes minutes. |
+| `x86` | `qemu-system-x86_64` | `-m 1G`, `console=ttyS0` (the first serial port), `-enable-kvm -cpu host` when `/dev/kvm` is usable. |
+
+Both use `rdinit=/init` (run the initrd's init), `panic=-1` with `-no-reboot` (a kernel
+panic ends QEMU at once instead of rebooting), and a timeout (`BOOT_TIMEOUT`, default 600 s).
+
+## Latency test on QEMU (x86, manual)
+
+> Not automated and not yet tried with this kernel; this is the planned setup.
+
+The boot test only proves the kernel boots as ```PREEMPT_RT```. A latency test needs the
+guest's vCPU to run on a real host CPU that nothing else uses. That works for `x86` with KVM.
+It does not work for `raspi`: the `raspi4b` board model has no KVM mode, QEMU emulates every
+instruction, and the measured latency would be the emulator's. It does not work on
+GitHub-hosted runners either (shared VMs, no isolation), so CI only runs the boot test.
+
+The result is the guest kernel's latency plus what the host adds. Use it to compare
+configurations and catch regressions, not as the latency of the same kernel on bare metal.
+
+### Host: isolate CPUs
+
+Pick whole physical cores: two hyperthreads of one core share its execution units and
+caches, so the sibling of an isolated CPU must be isolated (and stay idle) too. `lscpu -e`
+shows which CPUs share a `CORE`. Example for a 4-core, 8-thread host where CPU *n* and *n+4*
+are siblings: isolate cores 2 and 3 (CPUs 2,3,6,7), keep cores 0 and 1 (CPUs 0,1,4,5) for the
+host.
+
+Host kernel boot parameters (GRUB `GRUB_CMDLINE_LINUX_DEFAULT`, then `update-grub` and reboot):
+
+| Parameter | Why |
+| :--- | :--- |
+| `isolcpus=managed_irq,domain,2,3,6,7` | The scheduler puts no tasks on these CPUs and keeps them out of load balancing; `managed_irq` also keeps kernel-managed device interrupts off them. |
+| `nohz_full=2,3,6,7` | No periodic tick on these CPUs while they run a single task (the vCPU). |
+| `rcu_nocbs=2,3,6,7` | RCU callbacks run on the housekeeping CPUs instead. |
+| `irqaffinity=0,1,4,5` | Default affinity of all other interrupts: the housekeeping CPUs. |
+
+After the reboot, check: `cat /sys/devices/system/cpu/isolated` shows `2-3,6-7`, and
+`/proc/interrupts` shows no counts increasing on those CPUs.
+
+The host kernel does not have to be ```PREEMPT_RT``` to start with. It still runs on the
+isolated CPU for the guest's VM exits (timer, IPI, idle), and there it can wait for locks
+held by tasks on the housekeeping CPUs; on a non-RT host such a wait is not bounded. If the
+maximum latency shows spikes that follow host activity, try an RT host kernel (for example
+this repository's `x86` build).
+
+### QEMU: pin the threads
+
+| QEMU thread | Where | Why |
+| :--- | :--- | :--- |
+| main loop, I/O threads | housekeeping CPUs: start QEMU with `taskset -c 0,1,4,5` | emulation and I/O work at unpredictable times; it must not preempt a vCPU |
+| vCPU 1, the real-time vCPU | alone on CPU 3 (sibling CPU 7 stays idle), `SCHED_FIFO` | nothing else may run on its CPU |
+| vCPU 0, the guest's housekeeping | CPU 2 (sibling CPU 6 stays idle) | must not share the real-time vCPU's CPU |
+
+QEMU options: `-enable-kvm -cpu host` (the guest uses the host's TSC-deadline timer),
+`-smp 2`, `-overcommit mem-lock=on` (guest memory is locked, so the guest does not fault
+into the host's memory management), `-name rt,debug-threads=on` (vCPU threads are named
+`CPU 0/KVM`, `CPU 1/KVM`). Then pin and prioritise them:
 
 ```bash
-$ token=<my_token>
-# rertieve all artifacts
-$ curl -i -u <my github name>:$token -H "Accept: application/vnd.github.v3+json" https://api.github.com/repos/ros-realtime/linux-real-time-kernel-builder/actions/artifacts | grep archive_download_url
-      "archive_download_url": "https://api.github.com/repos/ros-realtime/linux-real-time-kernel-builder/actions/artifacts/91829081/zip",
-      "archive_download_url": "https://api.github.com/repos/ros-realtime/linux-real-time-kernel-builder/actions/artifacts/91534731/zip",
-
-# download the latest one
-$ curl -u <my github name>:$token -L -H "Accept: application/vnd.github.v3+json"  https://api.github.com/repos/ros-realtime/linux-real-time-kernel-builder/actions/artifacts/91829081/zip  --output rpi4_rt_kernel.zip
-
-$ unzip rpi4_rt_kernel.zip
+pid=$(pgrep -f -- '-name rt,debug-threads=on')
+tid() { ps -T -p "$pid" -o spid=,comm= | awk -v n="CPU $1/KVM" '$0 ~ n {print $1}'; }
+sudo taskset -pc 2 "$(tid 0)"
+sudo taskset -pc 3 "$(tid 1)" && sudo chrt -f -p 80 "$(tid 1)"
 ```
 
-## Raspberry Pi RT Linux kernel build
+### Guest: measure
 
-Ubuntu 24.04 ```x86_64``` based ```Dockerfile``` is developed to cross-compile a new kernel.
-
-### Build environment
-
-Docker container comes with cross-compilation tools installed, and a ready-to-build RT Linux kernel:
-
-* ARMv8 cross-compilation tools
-* Linux source build dependencies
-* Linux source ```buildinfo```, from where kernel config is copied
-* Ubuntu ```raspi``` Linux source installed under ```~/linux_build```
-* RT kernel patch downloaded and applied - the nearest to the recent ```raspi``` Ubuntu kernel
-
-It finds the latest ```raspi``` ```linux-image``` and the closest to it RT patch. If the build arguments specified it will build a corresponding kernel version instead.
-
-### Build and run docker container
-
-For the local build:
+Boot the guest with `isolcpus=1 nohz_full=1 rcu_nocbs=1` (vCPU 1 is the real-time CPU) and
+a userland with `rt-tests` and `rtla`, e.g. an Ubuntu 26.04 cloud image; the busybox initrd
+of the boot test has neither. Measure on vCPU 1, idle and with load on the host's
+housekeeping CPUs:
 
 ```bash
-git clone https://github.com/ros-realtime/linux-real-time-kernel-builder
-cd linux-real-time-kernel-builder
+sudo rtla timerlat top -c 1 -d 10m          # IRQ and thread latency, with the cause of spikes
+sudo cyclictest -m -p 95 -a 1 -t 1 -D 10m   # the classic maximum latency
 ```
+
+Keep the host quiet on the isolated CPUs while measuring: no builds, nothing pinned there.
+
+## CI
+
+`.github/workflows/rpi4-kernel-build.yml` is a callable workflow; `build-latest.yml` and
+`build-stable.yaml` start it by hand (`workflow_dispatch`). Each target builds natively on a
+GitHub-hosted Ubuntu 26.04 runner of its own architecture, without a container:
+`raspi` on `ubuntu-26.04-arm`, `x86` on `ubuntu-26.04`. The job runs the seven steps above and
+uploads the `.deb` packages as the artifact `rt-kernel-debs-<target>`, kept for 7 days.
+
+## Local build
+
+Any machine with Docker works, amd64 or arm64. The build runs in the official Ubuntu 26.04
+image (`ubuntu:resolute`) with no image of our own: step 1 installs the build dependencies
+inside the container, the same way CI installs them on a fresh runner, so every run starts
+from the same clean Ubuntu (this takes a few minutes per run). From a checkout:
 
 ```bash
-docker build [--no-cache] [--build-arg UBUNTU_VERSION=<ubuntu name>] [--build-arg KERNEL_VERSION=<kernel version>] [--build-arg UNAME_R=<raspi release>] [--build-arg RT_PATCH=<RT patch>] [--build-arg LTTNG_VERSION=<LTTNG version>] -t rtwg-image .
+mkdir -p build
+docker run --rm --device /dev/kvm -v "$PWD:/repo:ro" -v "$PWD/build:/work" \
+  -e TARGET=raspi -e WORK=/work -e HOST_ID="$(id -u):$(id -g)" ubuntu:resolute bash -c '
+    cp -a /repo /src && cd /src && scripts/install-deps.sh &&
+    for s in get-source rt-patch lttng configure build boot-test; do scripts/$s.sh || exit 1; done;
+    rc=$?; chown -R "$HOST_ID" /work; exit $rc'
+ls build/*.deb
 ```
 
-where:
+- `TARGET=raspi` or `x86`; the other [build inputs](#build-inputs) are passed the same way
+  (`-e UNAME_R=...`, `-e RT_PATCH=...`, `-e LTTNG_VERSION=...`).
+- When the host is not the target's architecture (an amd64 PC building `raspi`), step 1 also
+  installs the cross toolchain, the target's apt architecture and `libssl-dev` for it; the
+  rest is the same.
+- `--device /dev/kvm` lets the `x86` boot test use KVM; drop it if the host has no
+  `/dev/kvm` (the test then runs emulated, slower). The `raspi` boot test is always emulated.
+- The container runs as root (step 1 installs packages); `chown` gives the results back to
+  your user.
+- About 20 GB of free disk space are needed in `build/`.
 
-* ```<ubuntu name>``` is `noble`, default is `noble`
-* ```<kernel version>``` is `6.8.0`, default is `6.8.0`
-* ```<raspi release>``` is in a form of `6.8.0-1005-raspi`,  see [Ubuntu raspi Linux kernels](http://ports.ubuntu.com/pool/main/l/linux-raspi)
-* ```<RT patch>``` is in a form of `6.8.2-rt11`, see [RT patches](https://cdn.kernel.org/pub/linux/kernel/projects/rt/6.8/)
-* ```<LTTNG version>``` is `2.13`, default is `2.13`
+On an Ubuntu 26.04 machine of the target's architecture you can also run the scripts directly:
+`sudo -E scripts/install-deps.sh`, then the other six in order.
 
-```bash
-docker run -t -i rtwg-image bash
-```
-
-### Kernel configuration
-
-There is a separate kernel configuration fragment```.config-fragment``` introduced to apply ROS2 real-time specific kernel settings. Below is an example:
-
-```bash
-$ cat .config-fragment
-CONFIG_PREEMPT_RT=y
-CONFIG_NO_HZ_FULL=y
-CONFIG_HZ_1000=y
-# CONFIG_AUFS_FS is not set
-```
-
-If you need to reconfigure it, run
-
-```bash
-make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- menuconfig
-```
-
-Alternatively, you can modify ```.config-fragment``` and then merge your changes in the ```.config``` by running
-
-```bash
-cd $HOME/linux_build/linux-raspi
-ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- ./scripts/kconfig/merge_config.sh .config $HOME/linux_build/.config-fragment
-```
-
-### Kernel build
-
-```bash
-cd $HOME/linux_build/linux-raspi
-make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=-raspi -j `nproc` bindeb-pkg
-```
-
-You need 16GB free disk space to build it, it takes a while, and the results are located:
-
-```bash
-raspi:~/linux_build/linux-raspi $ ls -la ../*.deb
--rw-r--r-- 1 user user   9355162 Jul  1 16:44 ../linux-headers-6.8.4-rt11-raspi_6.8.4-g75867ff0890f-4_arm64.deb
--rw-r--r-- 1 user user  70457678 Jul  1 16:44 ../linux-image-6.8.4-rt11-raspi_6.8.4-g75867ff0890f-4_arm64.deb
--rw-r--r-- 1 user user   1377154 Jul  1 16:44 ../linux-libc-dev_6.8.4-g75867ff0890f-4_arm64.deb
-```
+To change the configuration interactively, run `make ARCH=<arm64|x86> menuconfig` (plus
+`CROSS_COMPILE=<prefix>` for a cross build) in the source directory, or edit
+`.config-fragment` and rerun `scripts/configure.sh`.
 
 ## Deploy new kernel on Raspberry Pi
 
-### Download and install Ubuntu 24.04 server image
+### Download and install Ubuntu 26.04 server image
 
-Follow these links to download and install Ubuntu 24.04 on your Raspberry Pi
+Follow these links to download and install Ubuntu 26.04 on your Raspberry Pi
 
 * [Install Ubuntu on a Raspberry Pi](https://ubuntu.com/download/raspberry-pi)
-* [Download Ubuntu Raspberry Pi server image](https://ubuntu.com/download/raspberry-pi/thank-you?version=24.04&architecture=server-arm64+raspi)
+* [Download Ubuntu Raspberry Pi server image](https://ubuntu.com/download/raspberry-pi)
 * [Create an Ubuntu image for a Raspberry Pi on Ubuntu](https://ubuntu.com/tutorials/create-an-ubuntu-image-for-a-raspberry-pi-on-ubuntu#2-on-your-ubuntu-machine)
 
 ```bash
@@ -162,27 +294,14 @@ sudo reboot
 After reboot you should see a new RT kernel installed and real-time enabled
 
 ```bash
-ubuntu@ubuntu:~$ uname -a
-Linux ubuntu 6.8.4-rt11-raspi #1 SMP PREEMPT_RT Mon Jul 1 14:10:16 UTC 2024 aarch64 aarch64 aarch64 GNU/Linux
-
+ubuntu@ubuntu:~$ uname -a      # shows PREEMPT_RT
 ubuntu@ubuntu:~$ cat /sys/kernel/realtime
 1
 ```
-
-## Intel UP2 board RT kernel build
-
-To build ```x86_64``` Linux kernel, see [Building Realtime rt_preempt kernel for ROS 2](https://index.ros.org/doc/ros2/Tutorials/Building-Realtime-rt_preempt-kernel-for-ROS-2)
-
-## Why is LTTng included in the kernel?
-
-[LTTng](https://lttng.org/docs) stands for _Linux Trace Toolkit: next generation_ and is an open source toolkit that enables low-level kernel tracing which can be extremely useful when calculating callback times, memory usage and many other key characteristics.
-
-As this repository is within the `ros-realtime` organization it can be assumed that most users will install ROS 2 on the end system - which then they can use `ros2_tracing` to trace various things. Since [`ros2_tracing`](https://gitlab.com/ros-tracing/ros2_tracing) uses LTTng as its tracer, and since [the `lttng-modules` package is not easily available](https://github.com/ros-realtime/linux-real-time-kernel-builder/issues/16) for the raspberry-pi RT linux kernel we build it into the kernel here as a work around.
 
 ## References
 
 * [ROS Real-Time Working group documentation](https://ros-realtime.github.io/Guides/Real-Time-Operating-System-Setup/Real-Time-Linux/rt_linux_index.html)
 * [Ubuntu raspi linux images](http://ports.ubuntu.com/pool/main/l/linux-raspi)
-* [RT patches](https://cdn.kernel.org/pub/linux/kernel/projects/rt/6.8/)
-* [Download Ubuntu raspi server image](https://ubuntu.com/download/raspberry-pi/thank-you?version=24.04&architecture=server-arm64+raspi)
+* [RT patches](https://cdn.kernel.org/pub/linux/kernel/projects/rt/)
 * [Building Realtime ```RT_PREEMPT``` kernel for ROS 2](https://docs.ros.org/en/rolling/Tutorials/Miscellaneous/Building-Realtime-rt_preempt-kernel-for-ROS-2.html)

@@ -1,106 +1,90 @@
-# This is a callable workflow for the Raspberry Pi RT kernel build. It is based on the Dockerfile located in the repo
-# Workflow can be started from another workflow
-# The build takes 2 hours and artifacts are available under workflow artifacts
-#  - kernel .deb packages
-# TODO:
-#  - create a Docker image and push it to the packages
+# Callable workflow: build the RT kernel .deb packages and boot-test them on QEMU.
+# Each target builds natively on a GitHub-hosted Ubuntu 26.04 runner of its architecture,
+# without a container, by running the step scripts in order (README.md, "How the kernel is
+# built"). Artifacts: rt-kernel-debs-<target>, kept for 7 days.
 
-name: 'RPI4 RT Kernel build'
+name: 'RT Kernel build'
 
-# Controls when the workflow will run
 on:
   workflow_call:
     inputs:
+      target:
+        description: 'raspi|x86|all'
+        default: 'all'
+        required: false
+        type: string
       uname_r:
-        description: 'raspi release in a form of <5.15.0-1023-raspi>'
+        description: 'release, e.g. <7.0.0-1024-raspi-realtime> or <7.0.0-44-realtime>; empty = newest; needs a single target'
         default: ''
         required: false
         type: string
       rt_patch:
-        description: 'RT patch in a form of <5.15.76-rt53>'
+        description: 'RT patch from kernel.org, e.g. <7.0.1-rt2>; empty = none'
         default: ''
         required: false
         type: string
       kernel_version:
-        description: 'Raspi kernel version'
-        default: '5.15.0'
+        description: 'Ubuntu kernel version'
+        default: '7.0.0'
         required: false
         type: string
       ubuntu_version:
         description: 'Ubuntu version'
-        default: 'jammy'
+        default: 'resolute'
         required: false
         type: string
       lttng_version:
-        description: 'LTTNG version'
-        default: '2.13'
+        description: 'LTTng version, e.g. 2.15; false = no LTTng'
+        default: 'false'
         required: false
         type: string
-env:
-  ARCH: arm64
-  triple: aarch64-linux-gnu
-  KERNEL_DIR: linux-raspi
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  # This workflow contains a single job called "build"
   build:
-    # Use Ubuntu 22.04 runner
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.target == 'all' && '["raspi","x86"]' || format('["{0}"]', inputs.target)) }}
+    runs-on: ${{ matrix.target == 'raspi' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    env:
+      TARGET: ${{ matrix.target }}
+      UNAME_R: ${{ inputs.uname_r }}
+      RT_PATCH: ${{ inputs.rt_patch }}
+      KERNEL_VERSION: ${{ inputs.kernel_version }}
+      UBUNTU_VERSION: ${{ inputs.ubuntu_version }}
+      LTTNG_VERSION: ${{ inputs.lttng_version }}
+      WORK: ${{ github.workspace }}/build
 
-    # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
-      # Checks-out repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
-      - name: Free Disk Space
-        uses: jlumbroso/free-disk-space@main
-        with:
-          # this might remove tools that are actually needed,
-          # if set to "true" but frees about 6 GB
-          tool-cache: true
-
-          # all of these default to true, but feel free to set to
-          # "false" if necessary for your workflow
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: false
-          swap-storage: true
-
-      - name: Print input params
+      # the kernel build needs ~20 GB
+      - name: Free disk space
         run: |
-          echo UBUNTU_VERSION=${{ inputs.ubuntu_version }}
-          echo KERNEL_VERSION=${{ inputs.kernel_version }}
-          echo UNAME_R=${{ inputs.uname_r }}
-          echo RT_PATCH=${{ inputs.rt_patch }}
-          echo LTTNG_VERSION=${{ inputs.lttng_version }}
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -h "$GITHUB_WORKSPACE"
 
-      - name: Build rtwg-image docker image
-        uses: docker/build-push-action@v3
-        with:
-          context: .
-          build-args: |
-            UBUNTU_VERSION=${{ inputs.ubuntu_version }}
-            KERNEL_VERSION=${{ inputs.kernel_version }}
-            UNAME_R=${{ inputs.uname_r }}
-            RT_PATCH=${{ inputs.rt_patch }}
-            LTTNG_VERSION=${{ inputs.lttng_version }}
-          push: false
-          tags: rtwg-image:22.04
+      - name: Print inputs
+        run: env | grep -E '^(TARGET|UNAME_R|RT_PATCH|KERNEL_VERSION|UBUNTU_VERSION|LTTNG_VERSION)=' | sort
 
-      - name: Build kernel
-        uses: addnab/docker-run-action@v3
-        with:
-          image: rtwg-image:22.04
-          options: -v ${{ github.workspace }}:/work
-          run:  |
-            cd /linux_build/linux-raspi
-            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=-raspi -j `nproc` bindeb-pkg
-            sudo cp ../*.deb /work
+      - name: 1. Install build deps
+        run: sudo -E scripts/install-deps.sh
+      - name: 2. Get source
+        run: scripts/get-source.sh
+      - name: 3. RT patch
+        run: scripts/rt-patch.sh
+      - name: 4. LTTng
+        run: scripts/lttng.sh
+      - name: 5. Configure
+        run: scripts/configure.sh
+      - name: 6. Build
+        run: scripts/build.sh
+      - name: 7. Boot test
+        run: scripts/boot-test.sh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: 'RPI4 RT Kernel deb packages'
-          path: ${{ github.workspace }}/*.deb
+          name: rt-kernel-debs-${{ matrix.target }}
+          path: build/*.deb
+          if-no-files-found: error
+          retention-days: 7

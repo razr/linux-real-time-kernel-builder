@@ -1,0 +1,60 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034  # the variables are used by the step scripts that source this file
+# target.sh: per-target settings, sourced by every step script (one source of truth).
+#
+# Inputs (environment):
+#   TARGET          raspi | x86                      (default raspi)
+#   KERNEL_VERSION  Ubuntu kernel ABI base, e.g. 7.0.0 (default 7.0.0)
+#   UBUNTU_VERSION  Ubuntu codename, e.g. resolute   (default resolute)
+#   WORK            directory for sources and the built .deb files (default ./build)
+set -euo pipefail
+
+: "${TARGET:=raspi}"
+: "${KERNEL_VERSION:=7.0.0}"
+: "${UBUNTU_VERSION:=resolute}"
+: "${WORK:=$PWD/build}"
+
+case "$TARGET" in
+  raspi)
+    ARCH=arm64            # Debian architecture of the kernel
+    KARCH=arm64           # kernel ARCH= for make
+    SRC_PKG=linux-raspi   # Ubuntu source package
+    FLAVOUR=raspi-realtime
+    : "${LOCALVERSION:=-raspi}"
+    ;;
+  x86)
+    ARCH=amd64
+    KARCH=x86
+    SRC_PKG=linux-realtime
+    FLAVOUR=realtime
+    : "${LOCALVERSION:=-realtime}"
+    ;;
+  *)
+    echo "unknown TARGET=$TARGET (raspi|x86)" >&2
+    exit 2
+    ;;
+esac
+
+HOST_ARCH="$(dpkg --print-architecture)"
+if [ "$HOST_ARCH" = "$ARCH" ]; then
+  CROSS_COMPILE=""
+else
+  CROSS_COMPILE="$(dpkg-architecture -a"$ARCH" -qDEB_HOST_GNU_TYPE 2>/dev/null)-"
+fi
+
+SUDO=""
+[ "$(id -u)" = 0 ] || SUDO=sudo
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+STATE="$WORK/build.env"   # written by get-source.sh, read by the later steps
+
+mkdir -p "$WORK"
+export TARGET KERNEL_VERSION UBUNTU_VERSION WORK ARCH KARCH SRC_PKG FLAVOUR LOCALVERSION \
+       HOST_ARCH CROSS_COMPILE
+
+# load_state: read what get-source.sh recorded (UNAME_R, SRC_VERSION, KSRC)
+load_state() {
+  [ -f "$STATE" ] || { echo "missing $STATE: run scripts/get-source.sh first" >&2; exit 2; }
+  # shellcheck disable=SC1090
+  . "$STATE"
+}

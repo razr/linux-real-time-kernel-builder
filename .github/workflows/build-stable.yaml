@@ -3,30 +3,36 @@ name: 'Build stable'
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: 'raspi|x86 (uname_r belongs to one target)'
+        default: 'raspi'
+        required: false
+        type: string
       kernel_version:
-        description: 'Raspi kernel version, 6.8.0'
-        default: '6.8.0'
+        description: 'Ubuntu kernel version, 7.0.0'
+        default: '7.0.0'
         required: false
         type: string
       ubuntu_version:
-        description: 'Ubuntu version, jammy|noble'
-        default: 'noble'
+        description: 'Ubuntu version, resolute'
+        default: 'resolute'
         required: false
         type: string
       uname_r:
-        description: 'raspi release in the form of <6.8.0-1005-raspi>'
+        description: 'release in the form of <7.0.0-1024-raspi-realtime> or <7.0.0-44-realtime>'
         required: true
-        default: '6.8.0-1005-raspi'
+        default: '7.0.0-1024-raspi-realtime'
         type: string
       lttng_version:
-        description: 'LTTNG version 2.13'
-        default: '2.13'
+        description: 'LTTng version, e.g. 2.15; false = no LTTng'
+        default: 'false'
         required: false
         type: string
 jobs:
-  call-rpi4-kernel-build:
+  call-kernel-build:
     uses: ./.github/workflows/rpi4-kernel-build.yml
     with:
+      target: ${{ github.event.inputs.target }}
       uname_r: ${{ github.event.inputs.uname_r }}
       kernel_version: ${{ github.event.inputs.kernel_version }}
       ubuntu_version: ${{ github.event.inputs.ubuntu_version }}
