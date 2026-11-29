@@ -44,7 +44,11 @@ jobs:
       # source file of the same kernel version and point build.env at it
       - name: Prepare (gen_init_cpio, build.env)
         run: |
-          deb=$(ls build/linux-image-*.deb | grep -v -- '-dbg_' | head -1)
+          for deb in build/linux-image-*.deb; do
+            case "$deb" in *-dbg_*) continue ;; esac
+            break
+          done
+          [ -f "$deb" ] || { echo "no linux-image .deb in the artifact"; exit 1; }
           pkg=$(dpkg-deb -f "$deb" Package)                # linux-image-7.0.14-realtime
           mm=$(echo "$pkg" | sed -E 's/^linux-image-([0-9]+\.[0-9]+).*/\1/')
           echo "package $pkg, kernel v$mm"
