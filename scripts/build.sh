@@ -15,7 +15,10 @@ done
 # HAVE_XXHASH=n: objtool builds its livepatch support (klp-checksum.c) only if it finds
 # libxxhash; Ubuntu's build deps do not have it, the GitHub runner image does, and in this
 # Ubuntu source klp-checksum.c does not compile. Off, so the host's packages do not matter.
+# CC carries the target's baseline ISA (CC_ARCH_FLAGS, see target.sh), so the result does not
+# depend on the host gcc's default -march.
 make ARCH="$KARCH" CROSS_COMPILE="$CROSS_COMPILE" LOCALVERSION="$LOCALVERSION" \
+  CC="${CROSS_COMPILE}gcc${CC_ARCH_FLAGS:+ $CC_ARCH_FLAGS}" \
   DPKG_FLAGS="-Ppkg.linux-upstream.nokerneldbg" \
   HAVE_XXHASH=n \
   -j"$(nproc)" bindeb-pkg

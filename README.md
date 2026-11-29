@@ -35,7 +35,7 @@ machine). Every script reads the same settings from
 | 3 | `scripts/rt-patch.sh` | Optional: applies an RT patch from kernel.org (`RT_PATCH`). Off by default, see [RT patch](#rt-patch). |
 | 4 | `scripts/lttng.sh` | Optional: builds LTTng into the kernel (`LTTNG_VERSION`). Off by default. |
 | 5 | `scripts/configure.sh` | Takes the Ubuntu config of the release (`/usr/lib/linux/<uname_r>/config` from `linux-buildinfo`), merges `.config-fragment` (all targets) and `.config-fragment.<target>` (that target only, if present) with `merge_config.sh`, then checks every fragment line against the final `.config`. `merge_config.sh` only warns when a value does not take effect; the check fails the build instead, so the fragment cannot silently drift from what is built. |
-| 6 | `scripts/build.sh` | `make bindeb-pkg`: builds the `linux-image`, `linux-headers` and `linux-libc-dev` packages into the work directory. The `linux-image-<release>-dbg` package (~1.6 GB, the kernel's debug info) is skipped with the build profile `pkg.linux-upstream.nokerneldbg`; the debug info itself stays enabled, because eBPF needs the BTF generated from it. `HAVE_XXHASH=n` keeps objtool's livepatch support (`klp-checksum.c`) off: objtool enables it whenever the host has `libxxhash-dev`, which Ubuntu's build deps do not include but the GitHub runner image does, and in the Ubuntu 7.0 source it does not compile. |
+| 6 | `scripts/build.sh` | `make bindeb-pkg`: builds the `linux-image`, `linux-headers` and `linux-libc-dev` packages into the work directory. The `linux-image-<release>-dbg` package (~1.6 GB, the kernel's debug info) is skipped with the build profile `pkg.linux-upstream.nokerneldbg`; the debug info itself stays enabled, because eBPF needs the BTF generated from it. `HAVE_XXHASH=n` keeps objtool's livepatch support (`klp-checksum.c`) off: objtool enables it whenever the host has `libxxhash-dev`, which Ubuntu's build deps do not include but the GitHub runner image does, and in the Ubuntu 7.0 source it does not compile. For `x86`, `CC` carries `-march=x86-64` (`CC_ARCH_FLAGS` in `target.sh`): the decompressor (`arch/x86/boot/compressed`) sets no `-march` on 64-bit and gets gcc's default, which is `x86-64-v3` on Ubuntu's `amd64v3` variant (used by the GitHub `ubuntu-26.04` runner); such a kernel stops with an invalid opcode (`andn`) on CPUs without AVX2/BMI2, before its first message. |
 | 7 | `scripts/boot-test.sh` | Boots the built kernel on QEMU with a small busybox initrd and checks it is a ```PREEMPT_RT``` kernel, see [Boot test](#boot-test). |
 
 ### Build inputs
@@ -134,7 +134,8 @@ check in step 5 enforces them.
 `scripts/boot-test.sh` boots the kernel from the built `linux-image` package on QEMU, with
 an initrd of a static busybox (`busybox-static`) and a small `/init`. The initrd is packed
 with the kernel's own `usr/gen_init_cpio`, which can create the `/dev/console` node without
-root: without it init starts with no stdin/stdout and prints nothing. `/init` prints
+root: without it init starts with no stdin/stdout and prints nothing. busybox is the baseline-ISA build even on an ISA-variant system (`amd64v3`), whose own busybox
+would need a newer CPU than the test's. `/init` prints
 `uname -a`, `/sys/kernel/realtime` and whether `/sys/kernel/btf/vmlinux` exists, and powers off. The test passes when the kernel
 version string contains `PREEMPT_RT`, `/sys/kernel/realtime` is `1`, and `/sys/kernel/btf/vmlinux`
 exists (eBPF CO-RE tools can run).

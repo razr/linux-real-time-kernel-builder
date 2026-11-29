@@ -40,7 +40,16 @@ extract_kernel() {
 
 # make_initrd: static busybox + /init, packed with the kernel's own gen_init_cpio (no root)
 make_initrd() {
-  (cd "$T" && apt-get download -q "busybox-static:$ARCH" && dpkg-deb -x busybox-static_*.deb bb)
+  # busybox-static of the baseline ISA: the test checks that the kernel boots on a baseline
+  # CPU (qemu64), and a busybox from an ISA variant (Ubuntu amd64v3, e.g. on the GitHub
+  # runner) would itself need a newer CPU. apt only offers the variant's file; the
+  # baseline .deb is next to it in the pool, without the variant suffix.
+  local uri
+  uri="$(cd "$T" && apt-get download --print-uris "busybox-static:$ARCH" | cut -d"'" -f2)"
+  uri="$(echo "$uri" | sed -E 's/_(amd64)v[0-9]+\.deb$/_\1.deb/')"
+  echo "== busybox: $uri"
+  curl -fsSL "$uri" -o "$T/busybox-static.deb"
+  dpkg-deb -x "$T/busybox-static.deb" "$T/bb"
   # the package path moved from /bin to /usr/bin; take whichever this release ships
   BUSYBOX=""
   for b in "$T"/bb/usr/bin/busybox "$T"/bb/bin/busybox; do

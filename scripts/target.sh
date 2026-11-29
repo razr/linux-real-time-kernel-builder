@@ -20,6 +20,7 @@ case "$TARGET" in
     KARCH=arm64           # kernel ARCH= for make
     SRC_PKG=linux-raspi   # Ubuntu source package
     FLAVOUR=raspi-realtime
+    CC_ARCH_FLAGS=""
     : "${LOCALVERSION:=-raspi}"
     ;;
   x86)
@@ -28,6 +29,11 @@ case "$TARGET" in
     SRC_PKG=linux-realtime
     FLAVOUR=realtime
     : "${LOCALVERSION:=-realtime}"
+    # baseline ISA for the whole build: the decompressor (arch/x86/boot/compressed) sets no
+    # -march on 64-bit and gets gcc's default, which is x86-64-v3 with Ubuntu's amd64v3
+    # variant (e.g. the GitHub ubuntu-26.04 runner); such a kernel fails on CPUs without
+    # AVX2/BMI2 (invalid opcode before the first message)
+    CC_ARCH_FLAGS="-march=x86-64"
     ;;
   *)
     echo "unknown TARGET=$TARGET (raspi|x86)" >&2
@@ -55,7 +61,7 @@ STATE="$WORK/build.env"   # written by get-source.sh, read by the later steps
 # $WORK is created by get-source.sh, not here: install-deps.sh runs as root (sudo in CI),
 # and a root-owned $WORK makes the later steps, which run as the user, fail.
 export TARGET KERNEL_VERSION UBUNTU_VERSION WORK ARCH KARCH SRC_PKG FLAVOUR LOCALVERSION \
-       HOST_ARCH CROSS_COMPILE
+       HOST_ARCH CROSS_COMPILE CC_ARCH_FLAGS
 
 # load_state: read what get-source.sh recorded (UNAME_R, SRC_VERSION, KSRC)
 load_state() {
