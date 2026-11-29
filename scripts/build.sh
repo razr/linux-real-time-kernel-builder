@@ -12,7 +12,11 @@ for old in "$WORK"/linux-image-*.deb "$WORK"/linux-headers-*.deb "$WORK"/linux-l
 done
 # The kernel keeps DWARF debug info (eBPF needs the BTF made from it), so bindeb-pkg would
 # also build linux-image-<release>-dbg (~1.6 GB). The build profile skips that package.
+# HAVE_XXHASH=n: objtool builds its livepatch support (klp-checksum.c) only if it finds
+# libxxhash; Ubuntu's build deps do not have it, the GitHub runner image does, and in this
+# Ubuntu source klp-checksum.c does not compile. Off, so the host's packages do not matter.
 make ARCH="$KARCH" CROSS_COMPILE="$CROSS_COMPILE" LOCALVERSION="$LOCALVERSION" \
   DPKG_FLAGS="-Ppkg.linux-upstream.nokerneldbg" \
+  HAVE_XXHASH=n \
   -j"$(nproc)" bindeb-pkg
 ls -l "$WORK"/*.deb
