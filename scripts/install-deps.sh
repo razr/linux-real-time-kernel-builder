@@ -3,8 +3,9 @@
 #
 # Native build (host arch == target arch, e.g. the ubuntu-26.04-arm runner for raspi):
 # only the build deps. Cross build (an amd64 host for raspi, e.g. a PC):
-# also the cross compiler, the arm64 apt sources (ports.ubuntu.com) and libssl-dev:arm64,
-# which the linux-headers package of `make bindeb-pkg` needs for the target arch.
+# also the cross compiler, the arm64 apt sources (ports.ubuntu.com) and the arm64 -dev
+# libraries the linux-headers package of `make bindeb-pkg` links its host tools against
+# (libssl, libdw, libelf, zlib).
 . "$(dirname "$0")/target.sh"
 
 export DEBIAN_FRONTEND=noninteractive
@@ -41,5 +42,8 @@ $SUDO apt-get install -q -y \
   libncurses-dev openssl libssl-dev libelf-dev libudev-dev libpci-dev libiberty-dev dwarves \
   dpkg-dev
 if [ -n "$CROSS_COMPILE" ]; then
-  $SUDO apt-get install -q -y "gcc-${CROSS_COMPILE%-}" "libssl-dev:$ARCH"
+  # the linux-headers package builds the kernel's host tools for the target arch;
+  # gendwarfksyms links libdw, libelf and zlib, sign-file and extract-cert libssl
+  $SUDO apt-get install -q -y "gcc-${CROSS_COMPILE%-}" \
+    "libssl-dev:$ARCH" "libdw-dev:$ARCH" "libelf-dev:$ARCH" "zlib1g-dev:$ARCH"
 fi

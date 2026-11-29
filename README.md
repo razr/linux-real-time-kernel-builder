@@ -30,7 +30,7 @@ machine). Every script reads the same settings from
 
 | Step | Script | What it does, and why |
 | :--- | :--- | :--- |
-| 1 | `scripts/install-deps.sh` | Installs the kernel build dependencies (`apt-get build-dep linux` plus the tools `bindeb-pkg` needs). On a native build that is all. Only for a cross build (an amd64 host building `raspi`) it also adds the arm64 apt sources from `ports.ubuntu.com`, the cross compiler, and `libssl-dev:arm64`: the `linux-headers` package of `bindeb-pkg` builds host tools for the target arch and needs the target's `libssl-dev`. |
+| 1 | `scripts/install-deps.sh` | Installs the kernel build dependencies (`apt-get build-dep linux` plus the tools `bindeb-pkg` needs). On a native build that is all. Only for a cross build (an amd64 host building `raspi`) it also adds the arm64 apt sources from `ports.ubuntu.com`, the cross compiler, and the arm64 `libssl-dev`, `libdw-dev`, `libelf-dev` and `zlib1g-dev`: the `linux-headers` package of `bindeb-pkg` builds the kernel's host tools (`sign-file`, `gendwarfksyms`, ...) for the target arch and links them against these. |
 | 2 | `scripts/get-source.sh` | Finds the release (`UNAME_R`, newest by default) and downloads its source with `apt-get source <pkg>=<version>`. The version is taken from the release's `linux-buildinfo` package, so the source and the base config always belong to the same Ubuntu upload. Then it runs Ubuntu's `debian.<flavour>/reconstruct`: the source package (`orig.tar.gz` + `diff.gz`) cannot carry symlinks, and Ubuntu's own build restores them with that script (`make bindeb-pkg` does not). Without it the `raspi` link `arch/arm64/boot/dts/overlays -> ../../../arm/boot/dts/overlays` is an empty directory and the device-tree build fails. |
 | 3 | `scripts/rt-patch.sh` | Optional: applies an RT patch from kernel.org (`RT_PATCH`). Off by default, see [RT patch](#rt-patch). |
 | 4 | `scripts/lttng.sh` | Optional: builds LTTng into the kernel (`LTTNG_VERSION`). Off by default. |
@@ -251,8 +251,8 @@ ls build/*.deb
 - `TARGET=raspi` or `x86`; the other [build inputs](#build-inputs) are passed the same way
   (`-e UNAME_R=...`, `-e RT_PATCH=...`, `-e LTTNG_VERSION=...`).
 - When the host is not the target's architecture (an amd64 PC building `raspi`), step 1 also
-  installs the cross toolchain, the target's apt architecture and `libssl-dev` for it; the
-  rest is the same.
+  installs the cross toolchain, the target's apt architecture and the target's `-dev` libraries
+  the `linux-headers` package needs; the rest is the same.
 - `--device /dev/kvm` lets the `x86` boot test use KVM; drop it if the host has no
   `/dev/kvm` (the test then runs emulated, slower). The `raspi` boot test is always emulated.
 - The container runs as root (step 1 installs packages); `chown` gives the results back to
