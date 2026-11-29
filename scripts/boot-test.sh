@@ -43,10 +43,18 @@ make_initrd() {
   # busybox-static of the baseline ISA: the test checks that the kernel boots on a baseline
   # CPU (qemu64), and a busybox from an ISA variant (Ubuntu amd64v3, e.g. on the GitHub
   # runner) would itself need a newer CPU. apt only offers the variant's file; the
-  # baseline .deb is next to it in the pool, without the variant suffix.
-  local uri
+  # baseline .deb is next to it in the pool, without the variant suffix. Only apt's pool
+  # path is used: the URI's scheme and host depend on the host's apt sources (the GitHub
+  # runner's is "mirror+file:", which curl cannot fetch), so the file is taken from the
+  # Ubuntu archive of the architecture.
+  local uri pool archive
   uri="$(cd "$T" && apt-get download --print-uris "busybox-static:$ARCH" | cut -d"'" -f2)"
-  uri="$(echo "$uri" | sed -E 's/_(amd64)v[0-9]+\.deb$/_\1.deb/')"
+  pool="$(echo "$uri" | sed -E 's|^.*/(pool/.*)$|\1|; s/_(amd64)v[0-9]+\.deb$/_\1.deb/')"
+  case "$ARCH" in
+    amd64) archive=http://archive.ubuntu.com/ubuntu ;;
+    *)     archive=http://ports.ubuntu.com/ubuntu-ports ;;
+  esac
+  uri="$archive/$pool"
   echo "== busybox: $uri"
   curl -fsSL "$uri" -o "$T/busybox-static.deb"
   dpkg-deb -x "$T/busybox-static.deb" "$T/bb"
