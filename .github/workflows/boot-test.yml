@@ -1,0 +1,58 @@
+# Boot test only: repeat step 7 on the packages of an earlier build run, without rebuilding.
+# Downloads the artifact rt-kernel-debs-<target> of that run and runs scripts/boot-test.sh
+# on a fresh runner of the target's architecture (README.md, "Boot test").
+
+name: 'Boot test'
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'ID of the build run whose packages to test (from its URL: .../actions/runs/<run_id>)'
+        required: true
+        type: string
+      target:
+        description: 'raspi|x86'
+        default: 'x86'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read        # download an artifact of another run
+
+jobs:
+  boot-test:
+    runs-on: ${{ inputs.target == 'raspi' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    env:
+      TARGET: ${{ inputs.target }}
+      WORK: ${{ github.workspace }}/build
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the packages of run ${{ inputs.run_id }}
+        uses: actions/download-artifact@v4
+        with:
+          name: rt-kernel-debs-${{ inputs.target }}
+          path: build
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      # boot-test.sh packs its initrd with the kernel tree's usr/gen_init_cpio and reads
+      # build.env (written by get-source.sh); without the tree, build the tool from its single
+      # source file of the same kernel version and point build.env at it
+      - name: Prepare (gen_init_cpio, build.env)
+        run: |
+          deb=$(ls build/linux-image-*.deb | grep -v -- '-dbg_' | head -1)
+          pkg=$(dpkg-deb -f "$deb" Package)                # linux-image-7.0.14-realtime
+          mm=$(echo "$pkg" | sed -E 's/^linux-image-([0-9]+\.[0-9]+).*/\1/')
+          echo "package $pkg, kernel v$mm"
+          mkdir -p ksrc/usr
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/usr/gen_init_cpio.c?h=v$mm" \
+            -o ksrc/usr/gen_init_cpio.c
+          gcc -O2 -o ksrc/usr/gen_init_cpio ksrc/usr/gen_init_cpio.c
+          printf 'UNAME_R=%s\nSRC_VERSION=%s\nKSRC=%s\n' "$pkg" "$(dpkg-deb -f "$deb" Version)" "$PWD/ksrc" > build/build.env
+
+      - name: 7. Boot test
+        run: scripts/boot-test.sh

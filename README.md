@@ -230,8 +230,15 @@ Keep the host quiet on the isolated CPUs while measuring: no builds, nothing pin
 `.github/workflows/rpi4-kernel-build.yml` is a callable workflow; `build-latest.yml` and
 `build-stable.yaml` start it by hand (`workflow_dispatch`). Each target builds natively on a
 GitHub-hosted Ubuntu 26.04 runner of its own architecture, without a container:
-`raspi` on `ubuntu-26.04-arm`, `x86` on `ubuntu-26.04`. The job runs the seven steps above and
-uploads the `.deb` packages as the artifact `rt-kernel-debs-<target>`, kept for 7 days.
+`raspi` on `ubuntu-26.04-arm`, `x86` on `ubuntu-26.04`. The job runs the seven steps above. It
+uploads the `.deb` packages as the artifact `rt-kernel-debs-<target>` (kept for 7 days) after
+step 6, before the boot test, so they stay available when the boot test fails.
+
+`.github/workflows/boot-test.yml` repeats only the boot test, without rebuilding: start it by
+hand with the build run's ID (`.../actions/runs/<run_id>`) and the target. It downloads that
+run's artifact, builds `usr/gen_init_cpio` from its single source file of the same kernel
+version (the boot test needs it, the kernel tree is not there), and runs
+`scripts/boot-test.sh`.
 
 ## Local build
 

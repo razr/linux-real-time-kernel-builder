@@ -1,7 +1,8 @@
 # Callable workflow: build the RT kernel .deb packages and boot-test them on QEMU.
 # Each target builds natively on a GitHub-hosted Ubuntu 26.04 runner of its architecture,
 # without a container, by running the step scripts in order (README.md, "How the kernel is
-# built"). Artifacts: rt-kernel-debs-<target>, kept for 7 days.
+# built"). Artifacts: rt-kernel-debs-<target>, kept for 7 days, uploaded before the boot
+# test; boot-test.yml repeats only the boot test on them.
 
 name: 'RT Kernel build'
 
@@ -80,12 +81,15 @@ jobs:
         run: scripts/configure.sh
       - name: 6. Build
         run: scripts/build.sh
-      - name: 7. Boot test
-        run: scripts/boot-test.sh
 
+      # before the boot test, so the packages stay available when the test fails; the boot
+      # test can then be repeated on them alone with boot-test.yml (no rebuild)
       - uses: actions/upload-artifact@v4
         with:
           name: rt-kernel-debs-${{ matrix.target }}
           path: build/*.deb
           if-no-files-found: error
           retention-days: 7
+
+      - name: 7. Boot test
+        run: scripts/boot-test.sh
