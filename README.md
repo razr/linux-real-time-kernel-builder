@@ -99,6 +99,10 @@ check in step 5 enforces them.
 | `CONFIG_HIGH_RES_TIMERS=y` | y | y | High-resolution timers, so `clock_nanosleep` and periodic loops wake with microsecond precision instead of on the tick. |
 | `CONFIG_HZ_1000=y` | y | y | A 1 ms tick, the finest jiffy granularity for tick-based timeouts and scheduler accounting. |
 | `CONFIG_NO_HZ_FULL=y` | y | y | Allows stopping the tick on CPUs that run a single task, so an isolated real-time core gets no periodic timer interrupt. Takes effect only with the `nohz_full=<cpus>` boot parameter. |
+| `CONFIG_CPU_ISOLATION=y` | y | y | The housekeeping framework behind `isolcpus=` and `nohz_full=`: without it the boot parameters that keep the kernel's own work off real-time CPUs do nothing. |
+| `CONFIG_RCU_NOCB_CPU=y` | y | y | RCU callbacks of the CPUs named in `rcu_nocbs=<cpus>` run in kthreads that can be moved to housekeeping CPUs, instead of in softirq context on the real-time CPU. |
+| `CONFIG_RCU_BOOST=y` | y | y | An RCU reader preempted by real-time tasks gets its priority boosted after `RCU_BOOST_DELAY` (500 ms), so it cannot hold up grace periods (and with them freeing memory) indefinitely. |
+| `CONFIG_RT_GROUP_SCHED=n` | n | n | With it, every cgroup needs its own real-time budget (`cpu.rt_runtime_us`), and a new cgroup's is 0: a container or systemd service then cannot use `SCHED_FIFO` at all (`EPERM`) until a budget is set, and its real-time tasks are throttled by it. Without it the one global limit (`/proc/sys/kernel/sched_rt_runtime_us`) applies. |
 | `CONFIG_SOFTLOCKUP_DETECTOR=n`, `CONFIG_HARDLOCKUP_DETECTOR=n` | n (x86: **y**) | n | The soft/hard lockup watchdog runs per-CPU timers and threads at the highest real-time priority (99), which interrupt real-time tasks, and a real-time task that legitimately holds a CPU can trigger false lockup reports (commit `d8328dd`, "Disable 99 priority tasks", which set `CONFIG_LOCKUP_DETECTOR=n`). In 7.0 `LOCKUP_DETECTOR` is a hidden symbol selected by these two (`lib/Kconfig.debug`), so they are what must be off; Ubuntu's x86 `realtime` config has both on. |
 | `CONFIG_DETECT_HUNG_TASK=n` | y | **n** | `khungtaskd` wakes periodically to scan for tasks blocked too long; it adds background activity and reports tasks starved by real-time load as "hung" (same commit `d8328dd`). |
 | `CONFIG_CPU_IDLE=n` (raspi only, `.config-fragment.raspi`) | y | **n** (x86: y) | No cpuidle: CPUs do not enter deep idle states, whose exit latency adds to the wake-up latency of a real-time task (commit `29319ff`). Costs power. Not possible on x86: `ACPI_PROCESSOR` selects `CPU_IDLE` (`drivers/acpi/Kconfig`), and x86 needs it for ACPI processor power and thermal management. On x86, limit idle states at boot instead, e.g. `intel_idle.max_cstate=0 processor.max_cstate=1` (or `idle=poll`), not yet tested with this kernel. |
@@ -107,12 +111,16 @@ check in step 5 enforces them.
 | `CONFIG_CPU_FREQ_GOV_ONDEMAND=y` | y | y | Keep `ondemand` available for machines that do not run real-time work. |
 | `CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y` | n (raspi: `ondemand`, x86: `schedutil`) | **y** | Boot with `performance` instead of Ubuntu's default governor, so latency does not depend on the current load (commit `483090d`). |
 | `CONFIG_VIRTUALIZATION=y` | y | y | KVM. It was off (commit `f6ee5e0`) because before 6.12 the RT patch did not allow KVM together with ```PREEMPT_RT```; Ubuntu 7.0 ships both, so it is on again. |
+| `CONFIG_EFI_DISABLE_RUNTIME=y` | n | **y** | UEFI runtime services are off by default: some firmware calls take long enough to cause large latencies, which is why mainline defaults this to `y` with ```PREEMPT_RT``` (`drivers/firmware/efi/Kconfig`); Ubuntu turns it off. Costs: no EFI variables at run time (`efibootmgr` cannot change boot entries), no EFI RTC driver, no capsule firmware updates. Boot with `efi=runtime` to get them back. Matters on x86 (UEFI boot); the Raspberry Pi boots without UEFI. |
+| `CONFIG_PCIEASPM_PERFORMANCE=y` | n (BIOS default) | **y** | Default PCIe ASPM policy `performance`: links do not enter the L0s/L1 power-saving states, whose exit latency adds to device I/O such as a NIC used for EtherCAT or a camera. Costs power. Changeable at run time in `/sys/module/pcie_aspm/parameters/policy`, or `pcie_aspm=off` at boot. |
 
 ### Tracing and introspection
 
 | Option | Ubuntu | Ours | Why |
 | :--- | :--- | :--- | :--- |
 | `CONFIG_TRACEPOINTS=y`, `CONFIG_EVENT_TRACING=y`, `CONFIG_HAVE_SYSCALL_TRACEPOINTS=y` | y | y | Static kernel trace events (scheduler, IRQ, syscalls), used by eBPF, ftrace, `perf` and LTTng to analyse latency. `HAVE_SYSCALL_TRACEPOINTS` is an architecture capability, listed to document the dependency. |
+| `CONFIG_TIMERLAT_TRACER=y`, `CONFIG_OSNOISE_TRACER=y` | y | y | The tracers `rtla timerlat` and `rtla osnoise` run on: timer wake-up latency of IRQ and thread, and the noise (interrupts, softirqs, other threads) a real-time CPU sees, each with its cause. Used by the [latency test](#guest-measure). |
+| `CONFIG_HWLAT_TRACER=y` | y | y | Detects latency the kernel does not cause: firmware stalls such as SMIs, seen as gaps while interrupts are off. Run it on new hardware before blaming the kernel. |
 | `CONFIG_PERF_EVENTS=y` | y | y | `perf` and the perf events eBPF programs attach to. |
 | `CONFIG_KALLSYMS=y` | y | y | Symbol names in stack traces, ftrace and `perf` output. |
 | `CONFIG_MODULES=y` | y | y | Loadable modules: most Ubuntu drivers are modules. |
