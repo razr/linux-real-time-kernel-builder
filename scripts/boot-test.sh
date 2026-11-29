@@ -70,19 +70,33 @@ EOF
 }
 
 # run_qemu: boot and capture the console
+# Diagnostics, so an early failure is visible in the log:
+#   earlyprintk/earlycon  the kernel prints from its first instructions, before the serial
+#                         driver loads (raspi: the PL011 at 0xfe201000)
+#   -d cpu_reset,guest_errors  QEMU logs the CPU state on every reset (a guest triple fault
+#                         or reboot ends QEMU silently with -no-reboot) to qemu-debug.log
 run_qemu() {
-  local args=()
+  local args=() accel=tcg rc
   case "$TARGET" in
     raspi)
       args=(-M raspi4b -kernel "$KERNEL" -dtb "$DTB" -initrd "$T/initrd.gz"
-            -append "console=ttyAMA1 rdinit=/init panic=-1") ;;
+            -append "earlycon=pl011,mmio32,0xfe201000 console=ttyAMA1 rdinit=/init panic=-1") ;;
     x86)
       args=(-m 1G -kernel "$KERNEL" -initrd "$T/initrd.gz"
-            -append "console=ttyS0 rdinit=/init panic=-1")
-      [ -w /dev/kvm ] && args+=(-enable-kvm -cpu host) ;;
+            -append "earlyprintk=serial,ttyS0,115200 console=ttyS0 rdinit=/init panic=-1")
+      if [ -w /dev/kvm ]; then args+=(-enable-kvm -cpu host); accel="kvm, -cpu host"; fi ;;
   esac
-  timeout "$BOOT_TIMEOUT" "$QEMU" "${args[@]}" -nographic -no-reboot < /dev/null \
-    | tee "$T/console.log" || true
+  echo "== $QEMU ($accel)"
+  set +e
+  timeout "$BOOT_TIMEOUT" "$QEMU" "${args[@]}" -nographic -no-reboot \
+    -d cpu_reset,guest_errors -D "$T/qemu-debug.log" < /dev/null | tee "$T/console.log"
+  rc=${PIPESTATUS[0]}
+  set -e
+  case "$rc" in
+    0)   echo "== QEMU exited (rc 0)" ;;
+    124) echo "== QEMU timed out after ${BOOT_TIMEOUT}s" ;;
+    *)   echo "== QEMU failed (rc $rc)" ;;
+  esac
 }
 
 # check: the markers init printed
@@ -92,7 +106,11 @@ check() {
   grep -q '^BOOT-TEST uname: .*PREEMPT_RT' "$T/console.log"  || { echo "FAIL: not a PREEMPT_RT kernel"; ok=0; }
   grep -q '^BOOT-TEST realtime: 1' "$T/console.log"          || { echo "FAIL: /sys/kernel/realtime is not 1"; ok=0; }
   grep -q '^BOOT-TEST btf: yes' "$T/console.log"             || { echo "FAIL: no /sys/kernel/btf/vmlinux"; ok=0; }
-  [ "$ok" = 1 ] || exit 1
+  if [ "$ok" != 1 ]; then
+    echo "== last lines of $T/qemu-debug.log (QEMU -d cpu_reset,guest_errors):"
+    tail -n 40 "$T/qemu-debug.log" 2>/dev/null || echo "(empty)"
+    exit 1
+  fi
   echo "== boot test passed: $(grep '^BOOT-TEST uname:' "$T/console.log" | tr -d '\r')"
 }
 

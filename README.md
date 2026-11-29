@@ -146,6 +146,11 @@ exists (eBPF CO-RE tools can run).
 
 Both use `rdinit=/init` (run the initrd's init), `panic=-1` with `-no-reboot` (a kernel
 panic ends QEMU at once instead of rebooting), and a timeout (`BOOT_TIMEOUT`, default 600 s).
+For diagnosis, the kernel also gets an early console (`earlyprintk=serial,ttyS0,115200` on x86,
+`earlycon=pl011,mmio32,0xfe201000` on raspi), so it prints from its first instructions, before the
+serial driver loads; QEMU logs every CPU reset (`-d cpu_reset,guest_errors`, the CPU state of a
+triple fault) to `boot-test/qemu-debug.log`; the test prints QEMU's exit code and, on failure, the
+end of that log.
 
 ## Latency test on QEMU (x86, manual)
 
