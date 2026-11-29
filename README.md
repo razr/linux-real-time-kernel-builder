@@ -85,10 +85,11 @@ There is no automatic selection: you choose the patch. To find it:
 
 [`.config-fragment`](.config-fragment) holds the ROS 2 real-time settings for all targets, and
 `.config-fragment.<target>` (for now only [`.config-fragment.raspi`](.config-fragment.raspi)) the ones
-that only work on one target; both are merged on top of the Ubuntu config of the release. Below, every line: the value Ubuntu already uses for
-`raspi-realtime` (`7.0.0-1024-raspi-realtime`), and why we set it. Lines that equal the
-Ubuntu value change nothing today; they stay so the intent holds if Ubuntu changes its config,
-and the check in step 5 enforces them.
+that only work on one target; both are merged on top of the Ubuntu config of the release. Below, every line: the value Ubuntu already uses (the `Ubuntu` column, checked against
+`7.0.0-1024-raspi-realtime` and `7.0.0-44-realtime`; the two configs agree on every option
+except where the column names both), and why we set it. Lines that equal the Ubuntu value
+change nothing today; they stay so the intent holds if Ubuntu changes its config, and the
+check in step 5 enforces them.
 
 ### Real-time behaviour
 
@@ -100,11 +101,11 @@ and the check in step 5 enforces them.
 | `CONFIG_NO_HZ_FULL=y` | y | y | Allows stopping the tick on CPUs that run a single task, so an isolated real-time core gets no periodic timer interrupt. Takes effect only with the `nohz_full=<cpus>` boot parameter. |
 | `CONFIG_SOFTLOCKUP_DETECTOR=n`, `CONFIG_HARDLOCKUP_DETECTOR=n` | n (x86: **y**) | n | The soft/hard lockup watchdog runs per-CPU timers and threads at the highest real-time priority (99), which interrupt real-time tasks, and a real-time task that legitimately holds a CPU can trigger false lockup reports (commit `d8328dd`, "Disable 99 priority tasks", which set `CONFIG_LOCKUP_DETECTOR=n`). In 7.0 `LOCKUP_DETECTOR` is a hidden symbol selected by these two (`lib/Kconfig.debug`), so they are what must be off; Ubuntu's x86 `realtime` config has both on. |
 | `CONFIG_DETECT_HUNG_TASK=n` | y | **n** | `khungtaskd` wakes periodically to scan for tasks blocked too long; it adds background activity and reports tasks starved by real-time load as "hung" (same commit `d8328dd`). |
-| `CONFIG_CPU_IDLE=n` (raspi only, `.config-fragment.raspi`) | y | **n** | No cpuidle: CPUs do not enter deep idle states, whose exit latency adds to the wake-up latency of a real-time task (commit `29319ff`). Costs power. Not possible on x86: `ACPI_PROCESSOR` selects `CPU_IDLE` (`drivers/acpi/Kconfig`), and x86 needs it for ACPI processor power and thermal management. On x86, limit idle states at boot instead, e.g. `intel_idle.max_cstate=0 processor.max_cstate=1` (or `idle=poll`), not yet tested with this kernel. |
+| `CONFIG_CPU_IDLE=n` (raspi only, `.config-fragment.raspi`) | y | **n** (x86: y) | No cpuidle: CPUs do not enter deep idle states, whose exit latency adds to the wake-up latency of a real-time task (commit `29319ff`). Costs power. Not possible on x86: `ACPI_PROCESSOR` selects `CPU_IDLE` (`drivers/acpi/Kconfig`), and x86 needs it for ACPI processor power and thermal management. On x86, limit idle states at boot instead, e.g. `intel_idle.max_cstate=0 processor.max_cstate=1` (or `idle=poll`), not yet tested with this kernel. |
 | `CONFIG_CPU_FREQ=y` | y | y | Keep frequency scaling, so the governor can be chosen at run time (commit `d8328dd` turned it back on after `29319ff` had disabled it). |
 | `CONFIG_CPU_FREQ_GOV_PERFORMANCE=y` | y | y | The `performance` governor: run at maximum frequency, no frequency transitions during real-time work. |
 | `CONFIG_CPU_FREQ_GOV_ONDEMAND=y` | y | y | Keep `ondemand` available for machines that do not run real-time work. |
-| `CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y` | n (`ondemand`) | **y** | Boot with `performance` instead of Ubuntu's `ondemand`, so latency does not depend on the current load (commit `483090d`). |
+| `CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y` | n (raspi: `ondemand`, x86: `schedutil`) | **y** | Boot with `performance` instead of Ubuntu's default governor, so latency does not depend on the current load (commit `483090d`). |
 | `CONFIG_VIRTUALIZATION=y` | y | y | KVM. It was off (commit `f6ee5e0`) because before 6.12 the RT patch did not allow KVM together with ```PREEMPT_RT```; Ubuntu 7.0 ships both, so it is on again. |
 
 ### Tracing and introspection
@@ -127,10 +128,6 @@ and the check in step 5 enforces them.
 | :--- | :--- | :--- | :--- |
 | `CONFIG_SYSTEM_TRUSTED_KEYS=""`, `CONFIG_SYSTEM_REVOCATION_KEYS=""` | `debian/canonical-certs.pem`, `debian/canonical-revoked-certs.pem` | **empty** | Ubuntu's config points at certificate files in its `debian/` packaging directory, which `make bindeb-pkg` deletes and regenerates (`rm -rf debian` in `scripts/package/mkdebian`), so the build would fail. Ours is not a Canonical-signed kernel anyway. |
 | `# CONFIG_AUFS_FS is not set` | (absent) | (absent) | aufs was an out-of-tree union filesystem in older Ubuntu kernels; it is not in the 7.0 source, so this line has no effect. |
-
-### Open points
-
-- The `x86` column (Ubuntu `realtime` flavour) is not filled in yet.
 
 ## Boot test
 
@@ -308,10 +305,11 @@ sudo dpkg -i linux-image-*.deb
 sudo reboot
 ```
 
-After reboot you should see a new RT kernel installed and real-time enabled
+After reboot you should see the new RT kernel and real-time enabled (the kernel string below is from this build's QEMU boot test)
 
 ```bash
-ubuntu@ubuntu:~$ uname -a      # shows PREEMPT_RT
+ubuntu@ubuntu:~$ uname -a
+Linux ubuntu 7.0.14-raspi #1 SMP PREEMPT_RT Sat Nov 28 23:02:16 UTC 2026 aarch64 GNU/Linux
 ubuntu@ubuntu:~$ cat /sys/kernel/realtime
 1
 ```
