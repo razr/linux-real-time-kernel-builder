@@ -58,6 +58,7 @@ reconstruct() {
   echo "== ran $rec"
 }
 
+mkdir -p "$WORK"
 resolve_uname_r
 resolve_version
 unpack_source

@@ -52,7 +52,8 @@ SUDO=""
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STATE="$WORK/build.env"   # written by get-source.sh, read by the later steps
 
-mkdir -p "$WORK"
+# $WORK is created by get-source.sh, not here: install-deps.sh runs as root (sudo in CI),
+# and a root-owned $WORK makes the later steps, which run as the user, fail.
 export TARGET KERNEL_VERSION UBUNTU_VERSION WORK ARCH KARCH SRC_PKG FLAVOUR LOCALVERSION \
        HOST_ARCH CROSS_COMPILE
 
