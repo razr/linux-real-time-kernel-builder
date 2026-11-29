@@ -68,7 +68,8 @@ jobs:
         run: env | grep -E '^(TARGET|UNAME_R|RT_PATCH|KERNEL_VERSION|UBUNTU_VERSION|LTTNG_VERSION)=' | sort
 
       - name: 1. Install build deps
-        run: sudo -E scripts/install-deps.sh
+        # the inputs are passed explicitly: Ubuntu 26.04's sudo (sudo-rs) does not keep them with -E
+        run: sudo env TARGET="$TARGET" UBUNTU_VERSION="$UBUNTU_VERSION" KERNEL_VERSION="$KERNEL_VERSION" scripts/install-deps.sh
       - name: 2. Get source
         run: scripts/get-source.sh
       - name: 3. RT patch

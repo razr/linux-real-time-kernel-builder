@@ -33,6 +33,7 @@ Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 EOF
 }
 
+echo "== TARGET=$TARGET: host $HOST_ARCH, target $ARCH${CROSS_COMPILE:+, cross $CROSS_COMPILE}"
 enable_deb_src
 setup_cross
 $SUDO apt-get update

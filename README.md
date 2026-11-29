@@ -257,7 +257,8 @@ ls build/*.deb
 - About 20 GB of free disk space are needed in `build/`.
 
 On an Ubuntu 26.04 machine of the target's architecture you can also run the scripts directly:
-`sudo -E scripts/install-deps.sh`, then the other six in order.
+`sudo env TARGET=<raspi|x86> scripts/install-deps.sh` (pass the inputs explicitly: Ubuntu 26.04's
+`sudo` does not keep the environment with `-E`), then the other six in order.
 
 To change the configuration interactively, run `make ARCH=<arm64|x86> menuconfig` (plus
 `CROSS_COMPILE=<prefix>` for a cross build) in the source directory, or edit
